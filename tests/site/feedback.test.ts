@@ -566,3 +566,114 @@ describe("feedback sample", () => {
     expect(zh).not.toContain("Sign-in & authentication");
   });
 });
+
+describe("feedback count labels", () => {
+  function setup(lang: "en" | "zh", count: number, compare=false) {
+    const els: Record<string, any> = {
+      "#dataset": { textContent: JSON.stringify({ lang, compare, labels: [
+        { id: "a", title: "Fictional topic", question: "What happened?" },
+        { id: "b", title: "Second topic", question: "Why?" },
+      ] }) },
+      "#filters": { innerHTML: "" },
+      "#results": { innerHTML: "", querySelectorAll: () => [] },
+      ".lang-switch": { search: "" },
+      "#repo": { value: "" },
+      "#state": { value: "open", selectedOptions: [{ textContent: lang === "zh" ? "未关闭" : "Open" }] },
+      "#search": { value: "" },
+      "#a": { value: "org/a" },
+      "#b": { value: "org/b" },
+    };
+    for (const id of ["#method", "#sampling", "#reset", "#order", "#mobile-topic", "#brief"]) els[id] = {};
+    els["#brief"].textContent = lang === "zh" ? "复制调研提纲" : "Copy brief";
+    const initial = { repo: "", state: "open", topic: "a" };
+    const location = new URL("https://feedback.test/" + lang + "/index.html?" +
+      (compare ? "a=org%2Fa&b=org%2Fb" : new URLSearchParams(initial).toString()));
+    const records = Array.from({ length: count }, (_, k) => ({
+      repo: k === 0 ? "org/a" : "org/b", number: k + 1, title: "虚构反馈 😀 " + (k + 1),
+      author: k + 1, comments: count,
+      open: true, topic: "a", date: "2026-12-10",
+    }));
+    // Keep an unrelated visible topic so the selected, empty topic still has a comparison view.
+    if (compare && count === 0) records.push({
+      repo: "org/b", number: 99, title: "Other fictional feedback", author: 99,
+      comments: 0, open: true, topic: "b", date: "2026-12-10",
+    });
+    const copied: string[] = [];
+    const attempts: string[] = [];
+    const prompted: string[] = [];
+    const control = { fail: false };
+    const navigator = { clipboard: { async writeText(text: string) {
+      attempts.push(text);
+      if (control.fail) throw new Error("Clipboard unavailable");
+      copied.push(text);
+    } } };
+    const window = {
+      feedbackData: {
+        products: [{ repo: "org/a", name: "A" }, { repo: "org/b", name: "B" }],
+        issues: records, from: "2026-12-06", to: "2026-12-13",
+      },
+      prompt: (_label: string, text: string) => { prompted.push(text); return null; },
+    };
+    const document = { querySelector: (sel: string) => els[sel] ?? null };
+    const history = { replaceState: (_s: unknown, _t: string, url: string) => { location.search = url; } };
+    new Function("document", "window", "location", "history", "URLSearchParams", "navigator", "URL",
+      readFileSync("src/site/feedback.js", "utf8"))(
+      document, window, location, history, URLSearchParams, navigator, URL,
+    );
+    return { els, location, records, copied, attempts, prompted, control, window };
+  }
+
+  for (const count of [0, 1, 2, 11]) {
+    it.each(["en", "zh"] as const)("%s: feedback count grammar for " + count, async lang => {
+      const p = setup(lang, count);
+      const one = count === 1;
+      const labels = lang === "zh"
+        ? ["个提报账号", "个产品", "条反馈"]
+        : [one ? "reporter" : "reporters", one ? "product" : "products", one ? "issue" : "issues"];
+      const visible = labels.map((label, k) => {
+        // Every fictional reporter authored one issue. The second issue adds a second product.
+        const value = k === 1 ? Math.min(count, 2) : count;
+        return [value, label] as const;
+      });
+      const comparison = setup(lang, count, true).els["#results"].innerHTML as string;
+      const openA = comparison.match(/<strong>A<small>(.*?)<\/small>/)![1];
+      const expectedOpenA = count === 0 ? 0 : 1;
+      expect(openA).toBe(expectedOpenA + " " + (lang === "zh" ? "条未关闭" : expectedOpenA === 1 ? "open issue" : "open issues"));
+      const openB = comparison.match(/<strong>B<small>(.*?)<\/small>/)![1];
+      expect(openB).toBe(expectedOpenB(count) + " " + (lang === "zh" ? "条未关闭" : expectedOpenB(count) === 1 ? "open issue" : "open issues"));
+
+      if (count === 0) {
+        expect(p.els["#results"].innerHTML).toContain(lang === "zh" ? "这个主题没有符合筛选条件的反馈" : "No issues match this topic");
+        expect(p.els["#brief"].onclick).toBeUndefined();
+        // An issue can still be visible when its reporter is unknown and it has no comments.
+        const unknown = setup(lang, 0);
+        unknown.window.feedbackData.issues.push({
+          repo: "org/a", number: 3, title: "Anonymous fictional feedback", author: 0,
+          comments: 0, open: true, topic: "a", date: "2026-12-10",
+        });
+        unknown.els["#search"].oninput();
+        expect(unknown.els["#results"].innerHTML).toContain(lang === "zh" ? "<b>0</b> 个提报账号" : "<b>0</b> reporters");
+        expect(unknown.els["#results"].innerHTML).toContain(lang === "zh" ? "0 条评论" : "0 comments");
+        await unknown.els["#brief"].onclick({ currentTarget: unknown.els["#brief"] });
+        expect(unknown.copied[0].split("\n")[2]).toBe(lang === "zh"
+          ? "0 个提报账号 · 1 个产品 · 1 条反馈"
+          : "0 reporters · 1 product · 1 issue");
+        return;
+      }
+
+      const html: string = p.els["#results"].innerHTML;
+      for (const [value, label] of visible) expect(html).toContain("<b>" + value + "</b> " + label);
+      expect(html).toContain(count + " " + (lang === "zh" ? "条评论" : one ? "comment" : "comments") + " · ");
+      expect(p.els["#filters"].innerHTML).toContain('<option value="org/a"');
+      const before = p.location.href;
+      await p.els["#brief"].onclick({ currentTarget: p.els["#brief"] });
+      expect(p.copied[0].split("\n")[2]).toBe(visible.map(([value, label]) => value + " " + label).join(" · "));
+      expect(p.copied[0]).toContain("虚构反馈 😀 1 https://github.com/org/a/issues/1");
+      expect(p.location.href).toBe(before);
+      expect(html).toContain('value="people" selected>' + (lang === "zh" ? "提报账号" : "Reporters"));
+    });
+  }
+  function expectedOpenB(count: number) {
+    return count === 0 ? 1 : Math.max(0, count - 1);
+  }
+});
