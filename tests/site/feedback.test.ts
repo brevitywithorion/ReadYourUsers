@@ -566,3 +566,107 @@ describe("feedback sample", () => {
     expect(zh).not.toContain("Sign-in & authentication");
   });
 });
+
+describe("clipboard failure feedback", () => {
+  function setup(lang: "en" | "zh", count: number, compare=false) {
+    const els: Record<string, any> = {
+      "#dataset": { textContent: JSON.stringify({ lang, compare, labels: [
+        { id: "a", title: "Fictional topic", question: "What happened?" },
+        { id: "b", title: "Second topic", question: "Why?" },
+      ] }) },
+      "#filters": { innerHTML: "" },
+      "#results": { innerHTML: "", querySelectorAll: () => [] },
+      ".lang-switch": { search: "" },
+      "#repo": { value: "" },
+      "#state": { value: "open", selectedOptions: [{ textContent: lang === "zh" ? "未关闭" : "Open" }] },
+      "#search": { value: "" },
+      "#a": { value: "org/a" },
+      "#b": { value: "org/b" },
+    };
+    for (const id of ["#method", "#sampling", "#reset", "#order", "#mobile-topic", "#brief"]) els[id] = {};
+    els["#brief"].textContent = lang === "zh" ? "复制调研提纲" : "Copy brief";
+    const initial = { repo: "org/a", state: "open", topic: "a" };
+    const location = new URL("https://feedback.test/" + lang + "/index.html?" +
+      (compare ? "a=org%2Fa&b=org%2Fb" : new URLSearchParams(initial).toString()));
+    const records = Array.from({ length: count }, (_, k) => ({
+      repo: k === 0 ? "org/a" : "org/b", number: k + 1, title: "虚构反馈 😀 " + (k + 1),
+      author: k + 1, comments: count === 1 ? 1 : count === 2 ? 2 : 0,
+      open: true, topic: "a", date: "2026-12-10",
+    }));
+    // Keep an unrelated visible topic so the selected, empty topic still has a comparison view.
+    if (compare && count === 0) records.push({
+      repo: "org/b", number: 99, title: "Other fictional feedback", author: 99,
+      comments: 0, open: true, topic: "b", date: "2026-12-10",
+    });
+    const copied: string[] = [];
+    const attempts: string[] = [];
+    const prompted: string[] = [];
+    const control = { fail: false };
+    const navigator = { clipboard: { async writeText(text: string) {
+      attempts.push(text);
+      if (control.fail) throw new Error("Clipboard unavailable");
+      copied.push(text);
+    } } };
+    const window = {
+      feedbackData: {
+        products: [{ repo: "org/a", name: "A" }, { repo: "org/b", name: "B" }],
+        issues: records, from: "2026-12-06", to: "2026-12-13",
+      },
+      prompt: (_label: string, text: string) => { prompted.push(text); return null; },
+    };
+    const document = { querySelector: (sel: string) => els[sel] ?? null };
+    const history = { replaceState: (_s: unknown, _t: string, url: string) => { location.search = url; } };
+    new Function("document", "window", "location", "history", "URLSearchParams", "navigator", "URL",
+      readFileSync("src/site/feedback.js", "utf8"))(
+      document, window, location, history, URLSearchParams, navigator, URL,
+    );
+    return { els, location, records, copied, attempts, prompted, control, window };
+  }
+
+  it.each(["en", "zh"] as const)("%s: restores the localized copy label after a failed retry", async lang => {
+    const p = setup(lang, 2);
+    p.els["#repo"].value = "";
+    p.els["#repo"].onchange();
+    p.els["#search"].value = "虚构反馈 😀";
+    p.els["#search"].oninput();
+    p.els["#order"].onchange({ target: { value: "comments" } });
+    const button = p.els["#brief"];
+    const original = lang === "zh" ? "复制调研提纲" : "Copy brief";
+    const success = lang === "zh" ? "已复制" : "Copied";
+    const expected = [
+      "Fictional topic",
+      "2026-12-06 — 2026-12-13 UTC · " + (lang === "zh" ? "未关闭" : "Open"),
+      lang === "zh" ? "2 个提报账号 · 2 个产品 · 2 条反馈" : "2 reporters · 2 products · 2 issues",
+      "What happened?",
+      "- 虚构反馈 😀 1 https://github.com/org/a/issues/1",
+      "- 虚构反馈 😀 2 https://github.com/org/b/issues/2",
+      "https://feedback.test/" + lang + "/index.html?" + new URLSearchParams({
+        state: "open", q: "虚构反馈 😀", topic: "a", order: "comments",
+      }).toString(),
+    ].join("\n");
+    const before = p.location.href;
+
+    p.control.fail = true;
+    await button.onclick({ currentTarget: button });
+    expect(button.textContent).toBe(original);
+
+    p.control.fail = false;
+    await button.onclick({ currentTarget: button });
+    expect(button.textContent).toBe(success);
+
+    p.control.fail = true;
+    for (let retry = 0; retry < 2; retry++) {
+      await button.onclick({ currentTarget: button });
+      expect(button.textContent).toBe(original);
+      expect(p.prompted.at(-1)).toBe(expected);
+    }
+
+    p.control.fail = false;
+    await button.onclick({ currentTarget: button });
+    expect(button.textContent).toBe(success);
+    expect(p.copied).toEqual([expected, expected]);
+    expect(p.attempts).toEqual(Array(5).fill(expected));
+    expect(p.location.href).toBe(before);
+    expect(p.els[".lang-switch"].search).toBe(new URL(before).search.slice(1));
+  });
+});

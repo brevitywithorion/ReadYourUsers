@@ -182,7 +182,7 @@
       const brief=[active.title,from.slice(0,10)+" — "+to.slice(0,10)+" UTC · "+state.selectedOptions[0].textContent, active.people+" "+t("个提报账号","reporters")+" · "+active.reach+" "+t("个产品","products")+" · "+active.total+" "+issueLabel,
         active.question,...sorted.slice(0,5).map(i=>"- "+i.title+" "+url(i)),briefUrl.href].join("\n");
       try {await navigator.clipboard.writeText(brief); btn.textContent=t("已复制","Copied");}
-      catch {window.prompt(t("复制以下内容","Copy this brief"),brief)}
+      catch {btn.textContent=t("复制调研提纲","Copy brief"); window.prompt(t("复制以下内容","Copy this brief"),brief)}
     };
   }
   function pick(id) {selected=id; limit=6; render()}
